@@ -16,13 +16,13 @@ export enum Category {
 }
 
 export enum Handedness {
-  RIGHT = 'Destro',
-  LEFT = 'Canhoto'
+  RIGHT = 'Right-Handed',
+  LEFT = 'Left-Handed'
 }
 
 export enum BackhandType {
-  ONE_HANDED = 'Uma mão',
-  TWO_HANDED = 'Duas mãos'
+  ONE_HANDED = 'One-Handed Backhand',
+  TWO_HANDED = 'Two-Handed Backhand'
 }
 
 // Entity Interfaces
@@ -40,11 +40,16 @@ export interface Player {
   court_class: number; // 1 to 10
   points: number;
   avatar_url?: string;
-  titles?: string[];
   category: Category; 
   phone: string; 
   is_active?: boolean; 
   club_title?: string; // Nº do Título do Clube
+  
+  // ATP Style Extended Fields
+  country?: string;
+  birthplace?: string;
+  turned_pro?: number;
+  coach?: string;
 }
 
 export interface Match {
@@ -58,6 +63,7 @@ export interface Match {
   type: 'CHALLENGE' | 'TOURNAMENT';
 }
 
+// Added created_at to support database timestamps and resolve "Property 'created_at' does not exist on type 'Partial<Tournament>'" errors
 export interface Tournament {
   id: string;
   name: string;
@@ -67,6 +73,7 @@ export interface Tournament {
   registration_end_date: string;
   status: 'ABERTA' | 'ENCERRADA' | 'SORTEADO';
   type: 'SIMPLES' | 'DUPLAS' | 'AMBOS';
+  created_at?: string;
 }
 
 export interface Registration {

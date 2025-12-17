@@ -1,5 +1,6 @@
+
 import React, { useState } from 'react';
-import { Player, Match } from '../types';
+import { Player, Match, Handedness } from '../types';
 import { Swords, History, TrendingUp } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 
@@ -127,7 +128,8 @@ const HeadToHead: React.FC<HeadToHeadProps> = ({ players, matches }) => {
                <StatRow label="Ranking" val1={player1.points} val2={player2.points} />
                <StatRow label="Altura" val1={player1.height_cm} val2={player2.height_cm} />
                <StatRow label="Idade" val1={new Date().getFullYear() - new Date(player1.birth_date).getFullYear()} val2={new Date().getFullYear() - new Date(player2.birth_date).getFullYear()} />
-               <StatRow label="Destro/Canhoto" val1={player1.forehand === 'Destro' ? 'D' : 'E'} val2={player2.forehand === 'Destro' ? 'D' : 'E'} />
+               {/* Fixed comparison: Using Handedness enum instead of literal string to fix type overlap error */}
+               <StatRow label="Destro/Canhoto" val1={player1.forehand === Handedness.RIGHT ? 'D' : 'E'} val2={player2.forehand === Handedness.RIGHT ? 'D' : 'E'} />
                <StatRow label="Backhand" val1={player1.backhand} val2={player2.backhand} />
             </div>
 

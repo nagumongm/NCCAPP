@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Tournament, Player, Registration } from '../types';
-import { Calendar, CheckCircle, Clock, Trophy, User, Users, X, ChevronRight, Loader2, Star, Search, CreditCard, ArrowRight, Mail, Phone, Hash, Info } from 'lucide-react';
+import { CheckCircle, Trophy, User, Users, X, ChevronRight, Loader2, Star, Search, ArrowRight, Info, Hash, ArrowLeft, Mail, Phone, Calendar } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 
 interface TournamentRegistrationProps {
@@ -15,12 +15,12 @@ const TournamentRegistration: React.FC<TournamentRegistrationProps> = ({ tournam
   const [isRegistering, setIsRegistering] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   
-  // States for flow: 'CHOICE' | 'FORM' | 'CONFIRM'
   const [regStep, setRegStep] = useState<'CHOICE' | 'FORM' | 'CONFIRM'>('CHOICE');
   const [selectedModality, setSelectedModality] = useState<'SIMPLES' | 'DUPLAS' | null>(null);
-  const [clubTitle, setClubTitle] = useState(currentUser.club_title || '');
-  
   const [players, setPlayers] = useState<Player[]>([]);
+  
+  const [mainPlayerSearch, setMainPlayerSearch] = useState('');
+  const [selectedMainPlayer, setSelectedMainPlayer] = useState<Player | null>(null);
   const [partnerSearch, setPartnerSearch] = useState('');
   const [selectedPartner, setSelectedPartner] = useState<Player | null>(null);
 
@@ -35,51 +35,88 @@ const TournamentRegistration: React.FC<TournamentRegistrationProps> = ({ tournam
   };
 
   const fetchPlayers = async () => {
-    const { data } = await supabase.from('profiles').select('*').neq('id', currentUser.id).eq('is_active', true);
+    const { data } = await supabase.from('profiles').select('*').order('points', { ascending: false });
     if (data) setPlayers(data as Player[]);
+  };
+
+  const getRanking = (id: string) => {
+    const index = players.findIndex(p => p.id === id);
+    return index !== -1 ? `#${index + 1}` : 'N/D';
   };
 
   const filteredPartners = useMemo(() => {
     if (!partnerSearch || partnerSearch.length < 2) return [];
     return players.filter(p => 
-      p.full_name.toLowerCase().includes(partnerSearch.toLowerCase()) ||
-      p.club_title?.toLowerCase().includes(partnerSearch.toLowerCase())
+      (p.full_name.toLowerCase().includes(partnerSearch.toLowerCase()) ||
+      (p.club_title && p.club_title.toLowerCase().includes(partnerSearch.toLowerCase()))) &&
+      p.id !== currentUser.id
     ).slice(0, 5);
   }, [partnerSearch, players]);
 
-  const formatDateSafe = (dateStr: string) => {
-    if (!dateStr) return 'N/D';
-    const date = new Date(dateStr + 'T00:00:00');
-    return date.toLocaleDateString('pt-BR');
+  const handleStartReg = (tournament: Tournament) => {
+    setSelectedTournament(tournament);
+    setRegStep('CHOICE');
   };
 
-  const handleStartForm = (modality: 'SIMPLES' | 'DUPLAS') => {
+  const handleSelectModality = (modality: 'SIMPLES' | 'DUPLAS') => {
     setSelectedModality(modality);
+    setSelectedMainPlayer(currentUser);
     setRegStep('FORM');
   };
 
   const handleFinalSubmit = async () => {
-    if (!selectedTournament || !selectedModality) return;
+    if (!selectedTournament || !selectedMainPlayer) return;
     setIsRegistering(true);
+
     try {
+      // 1. CHECAGEM REAL-TIME NO BANCO NO MOMENTO DO CLIQUE
+      const { data: existingReg, error: checkError } = await supabase
+        .from('registrations')
+        .select('*')
+        .eq('tournament_id', selectedTournament.id)
+        .eq('player_id', selectedMainPlayer.id)
+        .maybeSingle();
+
+      if (checkError) throw checkError;
+
+      if (existingReg) {
+        const formattedDate = new Date(existingReg.created_at).toLocaleDateString('pt-BR');
+        const confirmReplace = window.confirm(
+          `SISTEMA NCC: Já existe uma inscrição realizada em ${formattedDate}.\n\nDeseja CANCELAR o registro anterior e SUBSTITUIR por este novo?`
+        );
+
+        if (!confirmReplace) {
+          setIsRegistering(false);
+          return;
+        }
+
+        // Deletar anterior antes de inserir novo
+        const { error: delError } = await supabase.from('registrations').delete().eq('id', existingReg.id);
+        if (delError) throw delError;
+      }
+
+      // 2. SALVAMENTO DA NOVA INSCRIÇÃO
       const payload: any = {
         id: crypto.randomUUID(),
         tournament_id: selectedTournament.id,
-        player_id: currentUser.id,
+        player_id: selectedMainPlayer.id,
         modality: selectedModality,
-        club_title: clubTitle,
+        club_title: selectedMainPlayer.club_title || 'N/D',
         created_at: new Date().toISOString()
       };
-      if (selectedModality === 'DUPLAS' && selectedPartner) payload.partner_id = selectedPartner.id;
       
-      const { error } = await supabase.from('registrations').insert(payload);
-      if (error) throw error;
+      if (selectedModality === 'DUPLAS' && selectedPartner) {
+        payload.partner_id = selectedPartner.id;
+      }
+      
+      const { error: insError } = await supabase.from('registrations').insert(payload);
+      if (insError) throw insError;
       
       await fetchRegistrations();
       setShowSuccess(true);
-      setTimeout(() => { setShowSuccess(false); resetState(); }, 2500);
+      setTimeout(() => { setShowSuccess(false); resetState(); }, 3000);
     } catch (err: any) {
-      alert("Erro na inscrição: " + err.message);
+      alert("Erro NCC: " + err.message);
     } finally {
       setIsRegistering(false);
     }
@@ -89,198 +126,206 @@ const TournamentRegistration: React.FC<TournamentRegistrationProps> = ({ tournam
     setSelectedTournament(null);
     setRegStep('CHOICE');
     setSelectedModality(null);
-    setClubTitle(currentUser.club_title || '');
+    setSelectedMainPlayer(null);
     setSelectedPartner(null);
-    setPartnerSearch('');
   };
 
-  const isUserRegistered = (tournamentId: string) => userRegistrations.some(r => r.tournament_id === tournamentId);
-  const isRegistrationOpen = (tournament: Tournament) => {
-    if (!tournament.registration_end_date) return true;
-    const deadline = new Date(tournament.registration_end_date + 'T23:59:59');
-    return new Date() <= deadline;
-  };
-
-  const InfoCard = ({ p, title }: { p: Player, title: string }) => (
-    <div className="bg-gray-50 border border-gray-100 rounded-[2rem] p-6 text-left relative overflow-hidden group">
+  // FICHA TÉCNICA COMPLETA - Recuperada conforme pedido
+  const FullPlayerCard = ({ p, label, isPartner = false }: { p: Player, label: string, isPartner?: boolean }) => (
+    <div className={`bg-white border-2 rounded-[2rem] p-6 text-left animate-fade-in shadow-xl relative overflow-hidden group ${isPartner ? 'border-atp-dark/10' : 'border-atp-blue/20'}`}>
       <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:scale-110 transition-transform"><User size={64}/></div>
-      <p className="text-atp-blue text-[9px] font-black uppercase tracking-widest mb-3">{title}</p>
-      <div className="flex items-center gap-4 mb-4">
-        <img src={p.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(p.full_name)}&background=000033&color=fff`} className="w-14 h-14 rounded-2xl object-cover border-2 border-white shadow-sm" />
+      <p className="text-atp-blue text-[10px] font-black uppercase tracking-[0.3em] mb-4">{label}</p>
+      
+      <div className="flex items-center gap-5 mb-6">
+        <img 
+          src={p.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(p.full_name)}&background=000033&color=fff`} 
+          className="w-16 h-16 rounded-2xl object-cover border-2 border-white shadow-md bg-gray-100" 
+        />
         <div>
-          <h4 className="font-black text-atp-dark uppercase italic leading-none">{p.full_name}</h4>
-          <p className="text-[10px] font-bold text-gray-400 uppercase mt-1">Q{p.court_class} • {p.points.toLocaleString()} PTS</p>
+          <h4 className="font-black text-atp-dark uppercase italic text-xl leading-none">{p.full_name}</h4>
+          <div className="flex items-center gap-3 mt-2">
+             <span className="bg-atp-dark text-white text-[10px] font-black px-3 py-1 rounded italic">Q{p.court_class}</span>
+             <span className="text-atp-blue text-[11px] font-bold uppercase tracking-widest">{p.category}</span>
+             <span className="text-atp-dark text-[11px] font-black uppercase">RANK {getRanking(p.id)}</span>
+          </div>
         </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
-        <div className="flex items-center text-[10px] font-bold text-gray-500"><Mail size={12} className="mr-2 text-atp-blue" /> {p.email}</div>
-        <div className="flex items-center text-[10px] font-bold text-gray-500"><Phone size={12} className="mr-2 text-atp-blue" /> {p.phone || 'N/D'}</div>
-        <div className="flex items-center text-[10px] font-bold text-gray-500"><CreditCard size={12} className="mr-2 text-atp-blue" /> Título: {p.club_title || 'N/D'}</div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-gray-100 pt-5">
+        <div className="flex items-center text-xs font-bold text-gray-500 truncate"><Mail size={14} className="mr-3 text-atp-blue" /> {p.email}</div>
+        <div className="flex items-center text-xs font-bold text-gray-500"><Phone size={14} className="mr-3 text-atp-blue" /> {p.phone || 'N/D'}</div>
+        <div className="flex items-center text-xs font-black text-atp-dark uppercase"><Hash size={14} className="mr-3 text-atp-blue" /> TÍTULO: <span className="ml-1 text-atp-blue">{p.club_title || 'N/D'}</span></div>
+        <div className="flex items-center text-xs font-bold text-gray-500"><Calendar size={14} className="mr-3 text-atp-blue" /> {new Date().getFullYear() - new Date(p.birth_date).getFullYear()} ANOS</div>
       </div>
     </div>
   );
 
   return (
-    <div className="space-y-12 animate-fade-in pb-20">
-       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-         {tournaments.filter(t => t.status === 'ABERTA').map(tournament => {
-           const registered = isUserRegistered(tournament.id);
-           const open = isRegistrationOpen(tournament);
-           return (
-             <button 
-               key={tournament.id} 
-               onClick={() => !registered && open && setSelectedTournament(tournament)}
-               disabled={registered || !open}
-               className={`group relative h-80 w-full p-10 rounded-[4rem] text-left transition-all border-b-[12px] overflow-hidden shadow-xl ${
-                 registered ? 'bg-gray-100 border-gray-300 grayscale opacity-80' : !open ? 'bg-gray-50 border-red-200' : 'bg-white border-atp-yellow hover:shadow-2xl hover:-translate-y-2'
-               }`}
-             >
-                <div className="absolute bottom-0 right-0 p-8 opacity-5 group-hover:opacity-10 transition-all"><Trophy size={160}/></div>
-                <div className="relative z-10 flex flex-col h-full">
-                  <div className="flex justify-between items-start mb-6">
-                    <div className="p-4 bg-atp-dark text-white rounded-3xl shadow-lg"><Star size={32} className={registered ? 'text-gray-400' : 'text-atp-yellow'} /></div>
-                    {registered && <div className="bg-green-100 text-green-700 px-5 py-2 rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-sm">JÁ INSCRITO</div>}
-                    {!open && !registered && <div className="bg-red-100 text-red-600 px-5 py-2 rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-sm">INSCRIÇÕES ENCERRADAS</div>}
+    <div className="max-w-4xl mx-auto w-full pb-20">
+       {!selectedTournament ? (
+         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 animate-fade-in">
+           {tournaments.filter(t => t.status === 'ABERTA').map(tournament => {
+             const registered = userRegistrations.some(r => r.tournament_id === tournament.id);
+             return (
+               <button 
+                 key={tournament.id} 
+                 onClick={() => handleStartReg(tournament)}
+                 className="group relative w-full p-10 rounded-[3rem] text-left transition-all bg-white border-b-[10px] border-atp-yellow shadow-xl hover:shadow-2xl hover:-translate-y-2 overflow-hidden"
+               >
+                  <div className="absolute bottom-0 right-0 p-6 opacity-5"><Trophy size={140}/></div>
+                  <div className="relative z-10">
+                    <div className="flex justify-between items-start mb-6">
+                      <div className="p-4 bg-atp-dark text-white rounded-[1.5rem] shadow-lg"><Star size={24} className={registered ? 'text-atp-blue' : 'text-atp-yellow'} /></div>
+                      {registered && <div className="bg-atp-blue text-white px-4 py-1.5 rounded-xl font-black text-[10px] uppercase shadow-lg animate-pulse">JÁ INSCRITO</div>}
+                    </div>
+                    <h3 className="text-3xl font-black text-atp-dark uppercase italic leading-none mb-4">{tournament.name}</h3>
+                    <p className="text-atp-blue font-black text-[10px] uppercase tracking-[0.2em] mb-1">INSCRIÇÕES ABERTAS</p>
+                    <div className="flex items-center text-gray-400 font-bold text-xs uppercase">
+                      Início: {new Date(tournament.start_date).toLocaleDateString()}
+                      <ChevronRight className="ml-auto text-atp-blue group-hover:translate-x-2 transition-transform" size={24} />
+                    </div>
                   </div>
-                  <h3 className="text-4xl font-black text-atp-dark uppercase italic leading-tight mb-2">
-                    {tournament.name} <span className="text-atp-blue/50 ml-2">| DESAFIO</span>
-                  </h3>
-                  <div className="mt-auto">
-                    <p className="text-atp-blue font-black text-[10px] uppercase tracking-[0.2em] mb-1 flex items-center"><Clock size={12} className="mr-2" /> PRAZO: {formatDateSafe(tournament.registration_end_date)}</p>
-                    <p className="text-gray-400 font-bold text-xs uppercase flex items-center">EVENTO: {formatDateSafe(tournament.start_date)} {open && !registered && <ChevronRight className="ml-auto text-atp-blue group-hover:translate-x-2 transition-transform" size={24} />}</p>
+               </button>
+             );
+           })}
+         </div>
+       ) : (
+         <div className="animate-fade-in space-y-8">
+            {/* Header Linear Luxuoso */}
+            <div className="bg-atp-dark p-8 rounded-[2.5rem] text-white flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-2xl relative overflow-hidden">
+               <div className="absolute top-0 right-0 p-4 opacity-10"><Star size={80}/></div>
+               <div className="flex items-center gap-6 relative z-10">
+                  <button onClick={resetState} className="p-3 bg-white/10 rounded-2xl hover:bg-white/20 transition-all"><ArrowLeft size={24}/></button>
+                  <div>
+                    <h2 className="text-2xl font-black uppercase italic leading-none">{selectedTournament.name}</h2>
+                    <p className="text-atp-blue text-[10px] font-black uppercase tracking-[0.4em] mt-1">NIPPON TOUR REGISTRATION</p>
                   </div>
-                </div>
-             </button>
-           );
-         })}
-       </div>
+               </div>
+               <div className="flex gap-2 relative z-10">
+                  <div className={`h-2 w-10 rounded-full ${regStep === 'CHOICE' ? 'bg-atp-yellow' : 'bg-white/20'}`}></div>
+                  <div className={`h-2 w-10 rounded-full ${regStep === 'FORM' ? 'bg-atp-yellow' : 'bg-white/20'}`}></div>
+                  <div className={`h-2 w-10 rounded-full ${regStep === 'CONFIRM' ? 'bg-atp-yellow' : 'bg-white/20'}`}></div>
+               </div>
+            </div>
 
-       {/* MODAL DE INSCRIÇÃO MULTI-STEP */}
-       {selectedTournament && (
-         <div className="fixed inset-0 z-[150] flex items-center justify-center p-6 bg-atp-dark/95 backdrop-blur-xl animate-fade-in overflow-y-auto">
-           <div className="bg-white rounded-[4rem] shadow-2xl max-w-3xl w-full p-12 text-center relative overflow-hidden my-auto">
-              <button onClick={resetState} className="absolute top-8 right-8 text-gray-300 hover:text-atp-dark transition-colors"><X size={32}/></button>
-              
-              <div className="mb-10">
-                <div className="w-20 h-20 bg-atp-yellow text-atp-dark rounded-full flex items-center justify-center mx-auto mb-6 shadow-xl"><Trophy size={40} /></div>
-                <h3 className="text-3xl font-black text-atp-dark uppercase italic">{selectedTournament.name}</h3>
-                <div className="flex items-center justify-center gap-2 mt-4">
-                  <div className={`h-1.5 w-12 rounded-full transition-colors ${regStep === 'CHOICE' ? 'bg-atp-blue' : 'bg-gray-100'}`}></div>
-                  <div className={`h-1.5 w-12 rounded-full transition-colors ${regStep === 'FORM' ? 'bg-atp-blue' : 'bg-gray-100'}`}></div>
-                  <div className={`h-1.5 w-12 rounded-full transition-colors ${regStep === 'CONFIRM' ? 'bg-atp-blue' : 'bg-gray-100'}`}></div>
-                </div>
+            {showSuccess ? (
+              <div className="bg-white rounded-[3.5rem] p-20 text-center shadow-2xl animate-bounce border border-green-100">
+                <div className="w-24 h-24 bg-green-500 text-white rounded-full flex items-center justify-center mx-auto mb-8 shadow-xl"><CheckCircle size={56} /></div>
+                <h3 className="text-3xl font-black text-atp-dark uppercase italic">Inscrição Efetuada!</h3>
+                <p className="text-gray-400 font-bold uppercase text-[10px] mt-2 tracking-widest">Sua ficha técnica foi processada com sucesso.</p>
               </div>
+            ) : regStep === 'CHOICE' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                <button onClick={() => handleSelectModality('SIMPLES')} className="group bg-white p-12 rounded-[3.5rem] border-2 border-transparent hover:border-atp-blue shadow-xl transition-all flex flex-col items-center">
+                   <div className="p-8 bg-atp-blue/5 rounded-3xl text-atp-blue mb-8 group-hover:scale-110 transition-transform shadow-sm"><User size={64} /></div>
+                   <span className="text-3xl font-black text-atp-dark uppercase italic">Simples</span>
+                   <p className="text-gray-400 text-[10px] font-bold uppercase tracking-widest mt-4">Competição Individual</p>
+                </button>
+                <button onClick={() => handleSelectModality('DUPLAS')} className="group bg-white p-12 rounded-[3.5rem] border-2 border-transparent hover:border-atp-dark shadow-xl transition-all flex flex-col items-center">
+                   <div className="p-8 bg-atp-dark/5 rounded-3xl text-atp-dark mb-8 group-hover:scale-110 transition-transform shadow-sm"><Users size={64} /></div>
+                   <span className="text-3xl font-black text-atp-dark uppercase italic">Duplas</span>
+                   <p className="text-gray-400 text-[10px] font-bold uppercase tracking-widest mt-4">Equipe Nippon Spirit</p>
+                </button>
+              </div>
+            ) : regStep === 'FORM' ? (
+              <div className="bg-white rounded-[3.5rem] p-10 md:p-14 shadow-2xl space-y-12 border border-gray-50">
+                 {/* Titular Completo */}
+                 <div className="space-y-6">
+                    <label className="text-[11px] font-black text-gray-400 uppercase tracking-widest ml-2">1. Identificação do Tenista Titular</label>
+                    <FullPlayerCard p={currentUser} label="Ficha Técnica Confirmada" />
+                 </div>
 
-              {showSuccess ? (
-                <div className="py-20 animate-bounce">
-                  <div className="w-24 h-24 bg-green-500 text-white rounded-full flex items-center justify-center mx-auto mb-6 shadow-xl"><CheckCircle size={56} /></div>
-                  <p className="text-green-600 font-black uppercase text-2xl italic tracking-widest">Inscrição Efetuada!</p>
-                  <p className="text-gray-400 text-xs font-bold uppercase mt-2">Bem-vindo ao Desafio Nippon</p>
-                </div>
-              ) : regStep === 'CHOICE' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                  <button onClick={() => handleStartForm('SIMPLES')} className="group bg-gray-50 p-12 rounded-[3.5rem] hover:bg-atp-blue transition-all border border-gray-100 flex flex-col items-center transform active:scale-95">
-                     <div className="p-8 bg-white rounded-[2rem] text-atp-dark mb-8 group-hover:scale-110 shadow-sm transition-transform"><User size={48} /></div>
-                     <span className="text-2xl font-black text-atp-dark uppercase italic group-hover:text-white transition-colors">Simples</span>
-                     <p className="text-[10px] font-bold text-gray-400 uppercase mt-3 group-hover:text-white/70">Individual Ranking</p>
-                  </button>
-                  <button onClick={() => handleStartForm('DUPLAS')} className="group bg-gray-50 p-12 rounded-[3.5rem] hover:bg-atp-dark transition-all border border-gray-100 flex flex-col items-center transform active:scale-95">
-                     <div className="p-8 bg-white rounded-[2rem] text-atp-dark mb-8 group-hover:scale-110 shadow-sm transition-transform"><Users size={48} /></div>
-                     <span className="text-2xl font-black text-atp-dark uppercase italic group-hover:text-white transition-colors">Duplas</span>
-                     <p className="text-[10px] font-bold text-gray-400 uppercase mt-3 group-hover:text-white/70">Equipe Nippon Spirit</p>
-                  </button>
-                </div>
-              ) : regStep === 'FORM' ? (
-                <div className="space-y-8 animate-fade-in">
-                   <InfoCard p={currentUser} title="Meus Dados (Titular)" />
-                   
-                   <div className="text-left space-y-6">
-                      <div>
-                        <label className="text-[10px] font-black text-gray-400 uppercase mb-2 block ml-2">Nº do Título do Clube</label>
-                        <div className="relative"><CreditCard className="absolute left-5 top-1/2 -translate-y-1/2 text-atp-blue" size={20} /><input type="text" value={clubTitle} onChange={(e) => setClubTitle(e.target.value)} className="w-full bg-gray-50 border-2 border-transparent focus:border-atp-blue/30 p-5 pl-14 rounded-3xl outline-none font-black text-atp-dark text-lg" placeholder="EX: 9999-00" /></div>
+                 {/* Parceiro Completo se Duplas */}
+                 {selectedModality === 'DUPLAS' && (
+                   <div className="space-y-6 pt-10 border-t border-gray-100 animate-fade-in">
+                      <label className="text-[11px] font-black text-atp-blue uppercase tracking-widest ml-2">2. Buscar Parceiro NCC</label>
+                      <div className="relative">
+                         <Search className="absolute left-6 top-1/2 -translate-y-1/2 text-atp-blue" size={24} />
+                         <input 
+                           type="text" 
+                           value={selectedPartner ? selectedPartner.full_name : partnerSearch} 
+                           onChange={(e) => { setPartnerSearch(e.target.value); setSelectedPartner(null); }} 
+                           className="w-full bg-gray-50 border-2 border-transparent focus:border-atp-blue/20 p-6 pl-16 rounded-[2rem] outline-none font-black text-xl text-atp-dark transition-all shadow-inner" 
+                           placeholder="DIGITE NOME OU TÍTULO..." 
+                         />
+                         {selectedPartner && <button onClick={() => setSelectedPartner(null)} className="absolute right-6 top-1/2 -translate-y-1/2 p-2 hover:bg-red-50 text-red-400 rounded-full"><X size={24}/></button>}
                       </div>
-
-                      {selectedModality === 'DUPLAS' && (
-                        <div className="space-y-4">
-                           <div className="relative">
-                              <label className="text-[10px] font-black text-gray-400 uppercase mb-2 block ml-2">Buscar Parceiro de Dupla</label>
-                              <div className="relative">
-                                <Search className="absolute left-5 top-1/2 -translate-y-1/2 text-atp-blue" size={20} />
-                                <input type="text" value={selectedPartner ? selectedPartner.full_name : partnerSearch} onChange={(e) => { setPartnerSearch(e.target.value); setSelectedPartner(null); }} className={`w-full bg-gray-50 border-2 p-5 pl-14 rounded-3xl outline-none font-black text-lg transition-all ${selectedPartner ? 'border-green-500 text-green-700 bg-green-50/30' : 'border-transparent focus:border-atp-blue/30 text-atp-dark'}`} placeholder="NOME OU TÍTULO DO PARCEIRO..." disabled={!!selectedPartner} />
-                                {selectedPartner && <button onClick={() => setSelectedPartner(null)} className="absolute right-5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-red-500"><X size={20}/></button>}
-                              </div>
-                              {filteredPartners.length > 0 && !selectedPartner && (
-                                <div className="absolute z-20 top-full left-0 w-full mt-2 bg-white rounded-3xl shadow-2xl border border-gray-100 overflow-hidden animate-fade-in">
-                                   {filteredPartners.map(p => (
-                                     <button key={p.id} onClick={() => { setSelectedPartner(p); setPartnerSearch(''); }} className="w-full p-5 flex items-center hover:bg-atp-blue/5 transition-colors border-b last:border-0 border-gray-50">
-                                        <img src={p.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(p.full_name)}&background=000033&color=fff`} className="w-10 h-10 rounded-xl mr-4" />
-                                        <div className="text-left"><p className="font-black text-atp-dark text-sm uppercase italic">{p.full_name}</p><p className="text-[9px] font-bold text-gray-400 uppercase">Q{p.court_class} • TÍTULO: {p.club_title || 'N/D'}</p></div>
-                                        <ChevronRight size={16} className="ml-auto text-atp-blue opacity-50" />
-                                     </button>
-                                   ))}
+                      
+                      {filteredPartners.length > 0 && !selectedPartner && (
+                        <div className="bg-white rounded-[2.5rem] shadow-2xl border border-gray-100 overflow-hidden divide-y divide-gray-50">
+                           {filteredPartners.map(p => (
+                             <button key={p.id} onClick={() => { setSelectedPartner(p); setPartnerSearch(''); }} className="w-full p-6 flex items-center hover:bg-atp-blue/5 text-left group">
+                                <img src={p.avatar_url || `https://ui-avatars.com/api/?name=${encodeURIComponent(p.full_name)}&background=000033&color=fff`} className="w-14 h-14 rounded-2xl mr-5 object-cover shadow-sm" />
+                                <div className="flex-1">
+                                  <p className="font-black text-atp-dark text-base uppercase italic leading-none">{p.full_name}</p>
+                                  <p className="text-[11px] font-bold text-gray-400 uppercase mt-1">RANK {getRanking(p.id)} • TÍTULO {p.club_title}</p>
                                 </div>
-                              )}
-                           </div>
-                           {selectedPartner && <InfoCard p={selectedPartner} title="Dados do Parceiro Selecionado" />}
+                                <ChevronRight size={20} className="text-atp-blue opacity-0 group-hover:opacity-100 transition-all" />
+                             </button>
+                           ))}
                         </div>
                       )}
+                      {selectedPartner && <FullPlayerCard p={selectedPartner} label="Parceiro de Equipe Selecionado" isPartner={true} />}
                    </div>
+                 )}
 
-                   <div className="flex gap-4 pt-6">
-                      <button onClick={() => setRegStep('CHOICE')} className="flex-1 py-6 bg-gray-100 text-gray-500 rounded-[2rem] font-black uppercase text-xs tracking-widest hover:bg-gray-200 transition-all">Voltar</button>
-                      <button 
-                        onClick={() => { if(!clubTitle) {alert("Título Obrigatório"); return;} if(selectedModality === 'DUPLAS' && !selectedPartner) {alert("Selecione um parceiro"); return;} setRegStep('CONFIRM'); }}
-                        className="flex-[2] py-6 bg-atp-blue text-white rounded-[2rem] font-black uppercase text-xs tracking-[0.3em] shadow-xl hover:bg-atp-dark transition-all flex items-center justify-center"
-                      >
-                         REVISAR INSCRIÇÃO <ArrowRight className="ml-3" size={18}/>
-                      </button>
-                   </div>
-                </div>
-              ) : (
-                <div className="animate-fade-in space-y-8">
-                   <div className="bg-atp-dark text-white rounded-[3rem] p-10 shadow-2xl relative overflow-hidden">
-                      <div className="absolute top-0 right-0 p-8 opacity-10"><Info size={80}/></div>
-                      <h4 className="text-atp-blue text-[10px] font-black uppercase tracking-[0.5em] mb-8">Resumo da Inscrição</h4>
-                      
-                      <div className="space-y-6">
-                         <div className="flex justify-between border-b border-white/10 pb-4">
-                           <span className="text-xs text-gray-400 font-bold uppercase">Torneio</span>
-                           <span className="text-sm font-black uppercase italic">{selectedTournament.name}</span>
+                 <div className="flex flex-col md:flex-row gap-6 pt-6">
+                    <button onClick={() => setRegStep('CHOICE')} className="flex-1 py-6 bg-gray-100 text-gray-500 rounded-[2.5rem] font-black uppercase text-xs tracking-widest hover:bg-gray-200">Mudar Modalidade</button>
+                    <button 
+                      onClick={() => { if(selectedModality === 'DUPLAS' && !selectedPartner) return alert("Selecione seu parceiro para prosseguir."); setRegStep('CONFIRM'); }}
+                      className="flex-[2] py-6 bg-atp-blue text-white rounded-[2.5rem] font-black uppercase text-xs tracking-[0.4em] shadow-xl hover:bg-atp-dark flex items-center justify-center transform active:scale-95 transition-all"
+                    >
+                       AVANÇAR PARA REVISÃO <ArrowRight className="ml-3" size={20}/>
+                    </button>
+                 </div>
+              </div>
+            ) : (
+              <div className="animate-fade-in space-y-8">
+                 <div className="bg-white rounded-[3.5rem] p-10 md:p-16 shadow-2xl border-t-[12px] border-atp-blue text-left relative overflow-hidden">
+                    <div className="absolute top-0 right-0 p-10 opacity-5"><Info size={120}/></div>
+                    <h4 className="text-atp-blue text-[11px] font-black uppercase tracking-[0.6em] mb-12 border-b pb-6">Conferência de Dados Finais</h4>
+                    
+                    <div className="space-y-6">
+                       <div className="flex justify-between items-center border-b border-gray-50 pb-5">
+                         <span className="text-xs text-gray-400 font-black uppercase tracking-widest">Modalidade Selecionada</span>
+                         <span className="text-2xl font-black uppercase italic text-atp-blue">{selectedModality}</span>
+                       </div>
+                       <div className="flex justify-between items-center border-b border-gray-50 pb-5">
+                         <span className="text-xs text-gray-400 font-black uppercase tracking-widest">Tenista Titular</span>
+                         <span className="text-2xl font-black uppercase italic text-atp-dark">{selectedMainPlayer?.full_name}</span>
+                       </div>
+                       <div className="flex justify-between items-center border-b border-gray-50 pb-5">
+                         <span className="text-xs text-gray-400 font-black uppercase tracking-widest">Ranking / Título</span>
+                         <span className="text-2xl font-black uppercase italic text-atp-blue">{getRanking(selectedMainPlayer?.id || '')} | {selectedMainPlayer?.club_title || 'N/D'}</span>
+                       </div>
+                       {selectedModality === 'DUPLAS' && (
+                         <div className="flex justify-between items-center border-b border-gray-50 pb-5">
+                           <span className="text-xs text-gray-400 font-black uppercase tracking-widest">Parceiro de Equipe</span>
+                           <span className="text-2xl font-black uppercase italic text-atp-dark">{selectedPartner?.full_name}</span>
                          </div>
-                         <div className="flex justify-between border-b border-white/10 pb-4">
-                           <span className="text-xs text-gray-400 font-bold uppercase">Modalidade</span>
-                           <span className="text-sm font-black uppercase italic text-atp-yellow">{selectedModality}</span>
-                         </div>
-                         <div className="flex justify-between border-b border-white/10 pb-4">
-                           <span className="text-xs text-gray-400 font-bold uppercase">Titular</span>
-                           <span className="text-sm font-black uppercase italic">{currentUser.full_name}</span>
-                         </div>
-                         <div className="flex justify-between border-b border-white/10 pb-4">
-                           <span className="text-xs text-gray-400 font-bold uppercase">Título Clube</span>
-                           <span className="text-sm font-black uppercase italic">{clubTitle}</span>
-                         </div>
-                         {selectedModality === 'DUPLAS' && selectedPartner && (
-                           <div className="flex justify-between border-b border-white/10 pb-4">
-                             <span className="text-xs text-gray-400 font-bold uppercase">Parceiro</span>
-                             <span className="text-sm font-black uppercase italic">{selectedPartner.full_name}</span>
-                           </div>
-                         )}
-                      </div>
-                   </div>
+                       )}
+                    </div>
 
-                   <div className="flex gap-4">
-                      <button onClick={() => setRegStep('FORM')} className="flex-1 py-6 bg-gray-100 text-gray-500 rounded-[2rem] font-black uppercase text-xs tracking-widest hover:bg-gray-200 transition-all">Ajustar Dados</button>
-                      <button 
-                        onClick={handleFinalSubmit} 
-                        disabled={isRegistering}
-                        className="flex-[2] py-6 bg-green-500 text-white rounded-[2rem] font-black uppercase text-xs tracking-[0.3em] shadow-xl hover:bg-green-600 transition-all flex items-center justify-center"
-                      >
-                         {isRegistering ? <Loader2 className="animate-spin" size={24} /> : <>CONFIRMAR TUDO <CheckCircle className="ml-3" size={18}/></>}
-                      </button>
-                   </div>
-                </div>
-              )}
-           </div>
+                    <div className="mt-12 bg-atp-blue/5 p-6 rounded-[2rem] flex gap-4 items-center">
+                       <div className="p-3 bg-atp-blue text-white rounded-xl"><Info size={24}/></div>
+                       <p className="text-[11px] font-bold text-atp-blue uppercase leading-relaxed">
+                          AO FINALIZAR, SUA INSCRIÇÃO SERÁ VALIDADA NO BANCO DE DADOS DO NIPPON COUNTRY CLUB. CASO JÁ EXISTA UM CADASTRO NESTE TORNEIO, ELE SERÁ SUBSTITUÍDO.
+                       </p>
+                    </div>
+                 </div>
+
+                 <div className="flex flex-col md:flex-row gap-6 pb-20">
+                    <button onClick={() => setRegStep('FORM')} className="flex-1 py-7 bg-gray-100 text-gray-500 rounded-[2.5rem] font-black uppercase text-xs tracking-widest hover:bg-gray-200">Ajustar Ficha</button>
+                    <button 
+                      onClick={handleFinalSubmit} 
+                      disabled={isRegistering}
+                      className="flex-[3] py-7 bg-green-500 text-white rounded-[2.5rem] font-black uppercase text-xs tracking-[0.5em] shadow-2xl hover:bg-green-600 flex items-center justify-center transform active:scale-95 transition-all"
+                    >
+                       {isRegistering ? <Loader2 className="animate-spin" size={28} /> : <>EFETUAR INSCRIÇÃO <CheckCircle className="ml-4" size={24}/></>}
+                    </button>
+                 </div>
+              </div>
+            )}
          </div>
        )}
     </div>
