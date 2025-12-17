@@ -1,0 +1,5 @@
+{
+  "name": "NCC_TENNIS_V02",
+  "description": "Sistema de gestão de ranking de tênis para o Nippon Country Club, com controle de perfis, desafios e torneios, inspirado no estilo ATP Tour.",
+  "requestFramePermissions": []
+}
